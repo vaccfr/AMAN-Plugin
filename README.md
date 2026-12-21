@@ -152,7 +152,10 @@ flowchart TD
 | Constant | Value | Meaning |
 |---|---|---|
 | `PERIODIC_POST_TIME_INTERVAL` | 5 s | Snapshot rebuild and POST cadence |
-| `CONFIG_REFRESH_INTERVAL` | 60 s | Airport and IAF list refresh |
+| `PollSchedule::ACTIVE_POLL` | 5 s | EAT and runway polls while an airport is live, or while feeding |
+| `PollSchedule::IDLE_POLL` | 30 s | The same polls while no airport is live |
+| `PollSchedule::CONFIG_REFRESH` | 1 h | Airport and IAF list refresh |
+| `PollSchedule::CONFIG_RETRY` | 60 s | The same after a refresh that did not load everything |
 | `MAX_IAF_LOOKUP_IN_ROUTE` | 20 | Route points searched, counting back from the destination |
 | `MISSING_TICKS_BEFORE_NOTICE` | 10 | Ticks before the missing-bridge notice is printed |
 
@@ -214,8 +217,9 @@ as a flight passes its IAF or is vectored off the route it was predicted along.
 
 The API is the sync layer for EATs between clients. Every connected instance,
 controller or observer, polls `GET /api/eats` (no token, `ETag`/`If-None-Match`,
-every 5 s) and relays each `(callsign, type, since)` **once** onto the bridge, for
-every aircraft in the response that it can see. Each CoFrance then updates its own
+every 5 s, or every 30 s while its `airports` list is empty) and relays each
+`(callsign, type, since)` **once** onto the bridge, for every aircraft in the
+response that it can see. Each CoFrance then updates its own
 copy; there is no scratchpad sync. A command for an aircraft not yet in sight stays
 cached until it is. EAT commands never expire; a callsign's records are forgotten
 once it drops out of the response. The `since` travels on the bridge so CoFrance can
@@ -383,6 +387,7 @@ src/
   Secret.h              AUTH_SECRET (gitignored — create it yourself)
   Version.h.in          Template; CMake generates Version.h into the build dir
   core/
+    PollSchedule.h      When the worker polls and refreshes (header-only)
     CompileCommands.h   .aman command parsing (header-only, inline definitions)
     Helpers.h           Currently empty
 
