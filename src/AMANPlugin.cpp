@@ -436,24 +436,34 @@ void AMANPlugin::WorkerThread()
     cli->set_write_timeout(3, 0);            // 3s
     cli->set_keep_alive(true);
 
-
-    RefreshConfig(*cli);
-
-
     while (m_stop.load(std::memory_order_acquire) == false)
     {
+        if (pollSchedule_.ConfigDue(PollSchedule::Clock::now()))
+        {
+            const bool complete = RefreshConfig(*cli);
+            pollSchedule_.ConfigRefreshed(PollSchedule::Clock::now(), complete);
+        }
+
+        std::unordered_set<std::string> trackedIcaos;
+        {
+            std::lock_guard<std::mutex> lock(trackedICAOsMutex_);
+            trackedIcaos = trackedICAOs_;
+        }
 
         if (counter % PERIODIC_POST_TIME_INTERVAL == 0)
         {
-            std::unordered_set<std::string> trackedIcaos;
-            {
-                std::lock_guard<std::mutex> lock(trackedICAOsMutex_);
-                trackedIcaos = trackedICAOs_;
-            }
             for (const auto& icao : trackedIcaos)
             {
                 PostSnapshotsToAPI(*cli, icao);
             }
+        }
+
+        const int network = connectionType.load(std::memory_order_acquire);
+        const auto now = PollSchedule::Clock::now();
+        if (pollSchedule_.PollDue(now, network, !trackedIcaos.empty()))
+        {
+            // Before the polls: PollEatCommands then says whether anything is live.
+            pollSchedule_.Polled(now, network);
 
             if (isController.load(std::memory_order_acquire) == true) {
                 // Only controllers can assign runways
@@ -465,17 +475,12 @@ void AMANPlugin::WorkerThread()
             PollEatCommands(*cli);
         }
 
-        if (counter % CONFIG_REFRESH_INTERVAL == 1)
-        {
-            RefreshConfig(*cli);
-        }
-
         counter++;
         std::this_thread::sleep_for(std::chrono::milliseconds(1000)); // Avoid busy waiting
     }
 }
 
-void AMANPlugin::GetCompatibleICAOs(httplib::Client& cli)
+bool AMANPlugin::GetCompatibleICAOs(httplib::Client& cli)
 {
     httplib::Headers headers = { {"User-Agent", "AMANplugin"} };
     auto res = cli.Get("/api/icao", headers);
@@ -485,7 +490,7 @@ void AMANPlugin::GetCompatibleICAOs(httplib::Client& cli)
             printError = false;
             QueueError("Cannot reach the AMAN API server: " + httplib::to_string(res.error()));
         }
-        return;
+        return false;
     }
 
 
@@ -496,21 +501,21 @@ void AMANPlugin::GetCompatibleICAOs(httplib::Client& cli)
                 printError = false;
                 QueueError("Invalid Authorization key, make sure you are using latest plugin version.");
             }
-            return;
+            return false;
         }
 
         if (printError) {
             printError = false;
             QueueError("Unexpected response from the AMAN API server: " + std::to_string(res->status));
         }
-        return;
+        return false;
     }
 
     // Parse the JSON response
     std::unordered_set<std::string> compatibleICAOs;
     try {
         auto json = nlohmann::json::parse(res->body);
-        if (json.contains("icao") == false || !json["icao"].is_array()) return;
+        if (json.contains("icao") == false || !json["icao"].is_array()) return false;
         for (const auto& icao : json["icao"]) {
             compatibleICAOs.insert(icao.get<std::string>());
         }
@@ -519,14 +524,15 @@ void AMANPlugin::GetCompatibleICAOs(httplib::Client& cli)
             printError = false;
             QueueError("Failed to parse the AMAN API response: " + std::string(e.what()));
         }
-        return;
+        return false;
     }
 
     std::lock_guard<std::mutex> lock(compatibleICAOsMutex_);
     compatibleICAOs_ = std::move(compatibleICAOs);
+    return true;
 }
 
-void AMANPlugin::GetIAFsForICAO(httplib::Client& cli, const std::string& icao)
+bool AMANPlugin::GetIAFsForICAO(httplib::Client& cli, const std::string& icao)
 {
     httplib::Headers headers = { {"User-Agent", "AMANplugin"} };
     auto res = cli.Get("/api/" + icao + "/feeder_fixes", headers);
@@ -536,7 +542,7 @@ void AMANPlugin::GetIAFsForICAO(httplib::Client& cli, const std::string& icao)
             printError = false;
             QueueError("Cannot reach the AMAN API server for ICAO " + icao + ": " + httplib::to_string(res.error()));
         }
-        return;
+        return false;
     }
 
     if (res->status != 200 && res->status != 202) {
@@ -545,20 +551,20 @@ void AMANPlugin::GetIAFsForICAO(httplib::Client& cli, const std::string& icao)
                 printError = false;
                 QueueError("Invalid Authorization key, make sure you are using latest plugin version.");
             }
-            return;
+            return false;
         }
         if (printError) {
             printError = false;
             QueueError("Unexpected response from the AMAN API server for ICAO " + icao + ": " + std::to_string(res->status));
         }
-        return;
+        return false;
     }
 
     // Parse the JSON response
     try {
         auto json = nlohmann::json::parse(res->body);
-        if (json.contains("icao") == false || !json["icao"].is_string() || json["icao"].get<std::string>() != icao) return;
-        if (json.contains("fixes") == false || !json["fixes"].is_array() || json["fixes"].size() == 0) return;
+        if (json.contains("icao") == false || !json["icao"].is_string() || json["icao"].get<std::string>() != icao) return false;
+        if (json.contains("fixes") == false || !json["fixes"].is_array() || json["fixes"].size() == 0) return false;
 
         std::unordered_set<std::string> iafs;
         for (const auto& iafObject : json["fixes"]) {
@@ -574,22 +580,25 @@ void AMANPlugin::GetIAFsForICAO(httplib::Client& cli, const std::string& icao)
             printError = false;
             QueueError("Failed to parse the AMAN API response for ICAO " + icao + ": " + std::string(e.what()));
         }
-        return;
+        return false;
     }
     printError = true; // Reset error flag on successful response
+    return true;
 }
 
-void AMANPlugin::RefreshConfig(httplib::Client& cli)
+bool AMANPlugin::RefreshConfig(httplib::Client& cli)
 {
-    GetCompatibleICAOs(cli);
+    bool complete = GetCompatibleICAOs(cli);
     {
         std::lock_guard<std::mutex> lock(compatibleICAOsMutex_);
+        if (compatibleICAOs_.empty()) complete = false;
         for (const auto& icao : compatibleICAOs_)
         {
-            GetIAFsForICAO(cli, icao);
+            if (!GetIAFsForICAO(cli, icao)) complete = false;
         }
     }
     iafUpdateRequired.store(true, std::memory_order_release);
+    return complete;
 }
 
 void AMANPlugin::PostSnapshotsToAPI(httplib::Client& cli, const std::string& icao)
@@ -814,8 +823,14 @@ void AMANPlugin::PollEatCommands(httplib::Client& cli)
     }
 
     std::vector<EatCommand> commands;
+    bool anyLive = true;
     try {
         const auto json = nlohmann::json::parse(res->body);
+        // Every airport with a live session. A server that does not say is taken to
+        // have one, so that it is still polled at full pace.
+        const auto airports = json.find("airports");
+        if (airports != json.end() && airports->is_array()) anyLive = !airports->empty();
+
         const auto& list = json.at("commands");
         if (!list.is_array()) throw std::runtime_error("\"commands\" is not an array");
 
@@ -855,7 +870,9 @@ void AMANPlugin::PollEatCommands(httplib::Client& cli)
         eatCommands_ = std::move(commands);
     }
     // Only once the set is in place, for the same reason as the runway tag.
+    // It covers the list of live airports too, so a 304 leaves that as it was.
     eatEtag_ = res->get_header_value("ETag");
+    pollSchedule_.SetAnyLive(anyLive);
     printEatError = true;
 }
 

@@ -163,8 +163,8 @@ inline bool AMANPlugin::OnCompileCommand(const char* sCommandLine)
         trackedICAOs_ = std::move(icaoList);
         // The published IAF set is a function of this list, so ask OnTimer for a
         // republish here. Only RefreshConfig raises the flag otherwise, which
-        // leaves the bridge showing the previous list for up to
-        // CONFIG_REFRESH_INTERVAL seconds.
+        // leaves the bridge showing the previous list until the next
+        // refresh, up to an hour later.
         iafUpdateRequired.store(true, std::memory_order_release);
         DisplayMessage("Tracking ICAOs updated.");
         return true;

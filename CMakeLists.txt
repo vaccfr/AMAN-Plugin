@@ -97,6 +97,7 @@ set(HEADERS
     src/Secret.h
     src/core/CompileCommands.h
     src/core/Helpers.h
+    src/core/PollSchedule.h
 )
 
 # Define the plugin library (create target before using target_*

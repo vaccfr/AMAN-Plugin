@@ -25,6 +25,8 @@
 
 #include <esserverdetect.h>
 
+#include "core/PollSchedule.h"
+
 using namespace EuroScopePlugIn;
 
 struct ESB_Api_v1;
@@ -36,7 +38,6 @@ namespace amanplugin
 class AMANPlugin : public CPlugIn
 {
     static constexpr int PERIODIC_POST_TIME_INTERVAL = 5; // seconds
-    static constexpr int CONFIG_REFRESH_INTERVAL = 60; // seconds
     static constexpr const char* API_URL = "aman-vatsim.lunair.fr";
     static constexpr int MAX_IAF_LOOKUP_IN_ROUTE = 20; // Max number of waypoint after IAF (used to limit search time per route)
 
@@ -115,9 +116,10 @@ public:
 
 private:
     void WorkerThread();
-    void GetCompatibleICAOs(httplib::Client& cli);
-    void GetIAFsForICAO(httplib::Client& cli, const std::string& icao);
-    void RefreshConfig(httplib::Client& cli);
+    // Each says whether everything it asked for was loaded.
+    bool GetCompatibleICAOs(httplib::Client& cli);
+    bool GetIAFsForICAO(httplib::Client& cli, const std::string& icao);
+    bool RefreshConfig(httplib::Client& cli);
     void PostSnapshotsToAPI(httplib::Client& cli, const std::string& icao);
     void PollRunwayAssignRequests(httplib::Client& cli);
     void PollEatCommands(httplib::Client& cli);
@@ -165,6 +167,7 @@ private:
     bool printEatError = true; // Same, for the EAT poll alone
     std::atomic<bool> m_stop{false};
     std::thread m_thread;
+    PollSchedule pollSchedule_; // Worker thread only
     std::atomic<bool> iafUpdateRequired{false};
     // Effective network, not the raw GetConnectionType(): DIRECT means live VATSIM
     // and SWEATBOX means SweatBox, as told by serverDetector_. NO while detection
